@@ -3,146 +3,99 @@ package com.exec.api.gateway.util;
 import lombok.experimental.UtilityClass;
 import org.springframework.http.server.reactive.ServerHttpRequest;
 
+import java.util.List;
+
 /**
- * 🌐 IP 주소 추출 유틸리티
+ * IP 주소 유틸리티
  * <p>
- * 다양한 프록시 환경에서 실제 클라이언트 IP 주소를 추출하는 유틸리티:
- * 1. X-Forwarded-For 헤더 우선 처리
- * 2. X-Real-IP 헤더 대안 처리
- * 3. RemoteAddress fallback 처리
- * 4. 프록시 체인을 고려한 IP 추출
+ * 클라이언트 IP 는 기본적으로 소켓의 상대 주소다. X-Forwarded-For / X-Real-IP 는 요청을 보낸 쪽이
+ * 마음대로 쓸 수 있는 값이므로, 직접 연결한 상대가 신뢰하는 프록시(trusted-proxies)일 때만 읽는다.
  */
 @UtilityClass
 public class IpAddressUtil {
 
     /**
-     * 클라이언트의 실제 IP 주소를 추출하고 정규화합니다.
+     * 클라이언트 IP 를 추출해 정규화한다.
+     *
+     * @param trustedProxies 신뢰하는 프록시의 IP 또는 CIDR 목록. 비어 있으면 전달 헤더를 보지 않는다.
+     */
+    public static String getClientIpAddressNormalized(ServerHttpRequest request, List<String> trustedProxies) {
+        return normalizeIpAddress(getClientIpAddress(request, trustedProxies));
+    }
+
+    /**
+     * 클라이언트 IP 를 추출한다 (정규화 없음).
      * <p>
-     * 이 메서드는 IP 추출 + 정규화를 한 번에 처리합니다.
-     * IPv6 loopback (0:0:0:0:0:0:0:1, ::1) → IPv4 loopback (127.0.0.1)
-     *
-     * @param request HTTP 요청 객체
-     * @return 정규화된 클라이언트 IP 주소 (추출 실패 시 "unknown")
+     * 1. 직접 연결한 상대가 신뢰하는 프록시가 아니면 그 주소
+     * 2. X-Forwarded-For 에서 오른쪽부터 처음 나오는, 신뢰하는 프록시가 아닌 주소
+     * (왼쪽 값은 클라이언트가 지어낼 수 있다. 전부 신뢰하는 프록시면 가장 왼쪽 값)
+     * 3. X-Real-IP
+     * 4. 직접 연결한 상대의 주소
      */
-    public static String getClientIpAddressNormalized(ServerHttpRequest request) {
-        String rawIp = getClientIpAddress(request);
-        return normalizeIpAddress(rawIp);
+    public static String getClientIpAddress(ServerHttpRequest request, List<String> trustedProxies) {
+        String remote = request.getRemoteAddress() != null && request.getRemoteAddress().getAddress() != null
+                ? request.getRemoteAddress().getAddress().getHostAddress()
+                : "unknown";
+        return resolveClientIp(remote,
+                request.getHeaders().getFirst("X-Forwarded-For"),
+                request.getHeaders().getFirst("X-Real-IP"),
+                trustedProxies);
+    }
+
+    static String resolveClientIp(String remote, String forwardedFor, String realIp, List<String> trustedProxies) {
+        if (trustedProxies == null || trustedProxies.isEmpty() || !matchesAny(normalizeIpAddress(remote), trustedProxies)) {
+            return remote;
+        }
+        if (forwardedFor != null && !forwardedFor.isBlank()) {
+            String[] hops = forwardedFor.split(",");
+            for (int i = hops.length - 1; i >= 0; i--) {
+                String hop = hops[i].trim();
+                if (!hop.isEmpty() && !matchesAny(normalizeIpAddress(hop), trustedProxies)) {
+                    return hop;
+                }
+            }
+            String first = hops[0].trim();
+            if (!first.isEmpty()) {
+                return first;
+            }
+        }
+        if (realIp != null && !realIp.isBlank()) {
+            return realIp.trim();
+        }
+        return remote;
     }
 
     /**
-     * 클라이언트의 실제 IP 주소를 추출합니다 (정규화 없음).
-     * <p>
-     * 우선순위:
-     * 1. X-Forwarded-For (첫 번째 IP)
-     * 2. X-Real-IP
-     * 3. X-Original-Forwarded-For
-     * 4. X-Client-IP
-     * 5. CF-Connecting-IP (Cloudflare)
-     * 6. RemoteAddress
-     *
-     * @param request HTTP 요청 객체
-     * @return 클라이언트 IP 주소 (추출 실패 시 "unknown")
+     * IP 가 규칙 목록 중 하나에 맞는지 확인한다. 규칙은 IP 하나 또는 IPv4 CIDR(예: 192.168.1.0/24)이다.
      */
-    public static String getClientIpAddress(ServerHttpRequest request) {
-        // 1. X-Forwarded-For 헤더에서 확인 (가장 일반적)
-        String xForwardedFor = request.getHeaders().getFirst("X-Forwarded-For");
-        if (isValidIp(xForwardedFor)) {
-            // 첫 번째 IP 가 실제 클라이언트 IP (프록시 체인에서)
-            return xForwardedFor.split(",")[0].trim();
+    public static boolean matchesAny(String ip, List<String> rules) {
+        if (ip == null || rules == null) {
+            return false;
         }
-
-        // 2. X-Real-IP 헤더에서 확인 (Nginx 등에서 사용)
-        String xRealIp = request.getHeaders().getFirst("X-Real-IP");
-        if (isValidIp(xRealIp)) {
-            return xRealIp.trim();
+        for (String rule : rules) {
+            if (matches(ip, rule)) {
+                return true;
+            }
         }
+        return false;
+    }
 
-        // 3. X-Original-Forwarded-For 헤더에서 확인
-        String xOriginalForwardedFor = request.getHeaders().getFirst("X-Original-Forwarded-For");
-        if (isValidIp(xOriginalForwardedFor)) {
-            return xOriginalForwardedFor.split(",")[0].trim();
+    public static boolean matches(String ip, String rule) {
+        if (ip == null || rule == null) {
+            return false;
         }
-
-        // 4. X-Client-IP 헤더에서 확인 (일부 프록시에서 사용)
-        String xClientIp = request.getHeaders().getFirst("X-Client-IP");
-        if (isValidIp(xClientIp)) {
-            return xClientIp.trim();
+        String trimmed = rule.trim();
+        if (trimmed.isEmpty()) {
+            return false;
         }
-
-        // 5. CF-Connecting-IP 헤더에서 확인 (Cloudflare CDN)
-        String cfConnectingIp = request.getHeaders().getFirst("CF-Connecting-IP");
-        if (isValidIp(cfConnectingIp)) {
-            return cfConnectingIp.trim();
+        if (trimmed.contains("/")) {
+            return isIpInCidrRange(ip, trimmed);
         }
-
-        // 6. 직접 연결인 경우 RemoteAddress 에서 추출
-        if (request.getRemoteAddress() != null) {
-            return request.getRemoteAddress().getAddress().getHostAddress();
-        }
-
-        return "unknown";
+        return ip.equalsIgnoreCase(normalizeIpAddress(trimmed));
     }
 
     /**
-     * IP 주소가 유효한지 검증합니다.
-     *
-     * @param ip 검증할 IP 주소
-     * @return 유효한 IP 인 경우 true
-     */
-    private static boolean isValidIp(String ip) {
-        return ip != null &&
-                !ip.isEmpty() &&
-                !ip.equalsIgnoreCase("unknown") &&
-                !ip.equalsIgnoreCase("127.0.0.1") &&
-                !ip.equalsIgnoreCase("0:0:0:0:0:0:0:1") &&
-                !ip.equalsIgnoreCase("::1");
-    }
-
-    /**
-     * 클라이언트 IP 주소를 가져와서 로깅용으로 포맷팅합니다.
-     *
-     * @param request HTTP 요청 객체
-     * @return 로깅에 적합한 형태의 IP 주소
-     */
-    public static String getClientIpForLogging(ServerHttpRequest request) {
-        String clientIp = getClientIpAddress(request);
-
-        // IPv6 주소인 경우 축약 형태로 변환
-        if (clientIp.contains(":") && !clientIp.equals("unknown")) {
-            // IPv6 주소를 더 간결하게 표시
-            return "[" + clientIp + "]";
-        }
-
-        return clientIp;
-    }
-
-    /**
-     * 전체 프록시 체인 정보를 가져옵니다 (디버깅용).
-     *
-     * @param request HTTP 요청 객체
-     * @return 프록시 체인 정보
-     */
-    public static String getFullProxyChain(ServerHttpRequest request) {
-        StringBuilder proxyChain = new StringBuilder();
-
-        proxyChain.append("X-Forwarded-For: ").append(request.getHeaders().getFirst("X-Forwarded-For")).append("; ");
-        proxyChain.append("X-Real-IP: ").append(request.getHeaders().getFirst("X-Real-IP")).append("; ");
-        proxyChain.append("X-Original-Forwarded-For: ").append(request.getHeaders().getFirst("X-Original-Forwarded-For")).append("; ");
-        proxyChain.append("CF-Connecting-IP: ").append(request.getHeaders().getFirst("CF-Connecting-IP")).append("; ");
-
-        if (request.getRemoteAddress() != null) {
-            proxyChain.append("RemoteAddress: ").append(request.getRemoteAddress().getAddress().getHostAddress());
-        }
-
-        return proxyChain.toString();
-    }
-
-    /**
-     * IP 주소가 특정 CIDR 범위에 속하는지 확인합니다.
-     *
-     * @param ip   확인할 IP 주소
-     * @param cidr CIDR 표기법 (예: "192.168.1.0/24")
-     * @return CIDR 범위에 속하면 true
+     * IP 가 IPv4 CIDR 범위에 속하는지 확인한다. 형식이 틀리면 false.
      */
     public static boolean isIpInCidrRange(String ip, String cidr) {
         try {
@@ -150,107 +103,51 @@ public class IpAddressUtil {
             if (cidrParts.length != 2) {
                 return false;
             }
-
-            String networkIp = cidrParts[0];
-            int prefixLength = Integer.parseInt(cidrParts[1]);
-
-            // 간단한 IPv4 CIDR 체크 (실제 운영시에는 Apache Commons Net 등 사용 권장)
-            String[] ipParts = ip.split("\\.");
-            String[] networkParts = networkIp.split("\\.");
-
-            if (ipParts.length != 4 || networkParts.length != 4) {
+            int prefixLength = Integer.parseInt(cidrParts[1].trim());
+            if (prefixLength < 0 || prefixLength > 32) {
                 return false;
             }
-
             long ipLong = ipToLong(ip);
-            long networkLong = ipToLong(networkIp);
+            long networkLong = ipToLong(cidrParts[0].trim());
+            // 자바의 long 시프트는 64 로 나눈 나머지를 쓰므로 /0 도 따로 처리할 필요가 없다
             long mask = (0xFFFFFFFFL << (32 - prefixLength)) & 0xFFFFFFFFL;
-
             return (ipLong & mask) == (networkLong & mask);
-
         } catch (Exception e) {
             return false;
         }
     }
 
-    /**
-     * IPv4 주소를 long 값으로 변환합니다.
-     */
     private static long ipToLong(String ip) {
         String[] parts = ip.split("\\.");
+        if (parts.length != 4) {
+            throw new IllegalArgumentException("not an IPv4 address: " + ip);
+        }
         long result = 0;
         for (int i = 0; i < 4; i++) {
-            result = (result << 8) + Integer.parseInt(parts[i]);
+            int part = Integer.parseInt(parts[i]);
+            if (part < 0 || part > 255) {
+                throw new IllegalArgumentException("not an IPv4 address: " + ip);
+            }
+            result = (result << 8) + part;
         }
         return result;
     }
 
     /**
-     * IP 주소가 사설 IP 범위인지 확인합니다.
-     *
-     * @param ip 확인할 IP 주소
-     * @return 사설 IP 인 경우 true
-     */
-    public static boolean isPrivateIp(String ip) {
-        if (ip == null || ip.equals("unknown")) {
-            return false;
-        }
-
-        return isIpInCidrRange(ip, "10.0.0.0/8") ||
-                isIpInCidrRange(ip, "172.16.0.0/12") ||
-                isIpInCidrRange(ip, "192.168.0.0/16") ||
-                ip.equals("127.0.0.1") ||
-                ip.equals("::1");
-    }
-
-    /**
-     * IP 주소를 정규화합니다.
-     * <p>
-     * IPv6 loopback (0:0:0:0:0:0:0:1, ::1) → 127.0.0.1
-     * IPv4 loopback (127.0.0.1) → 127.0.0.1
-     * 기타 IPv6 → 축약형으로 변환
-     *
-     * @param ip 정규화할 IP 주소
-     * @return 정규화된 IP 주소
+     * IP 주소 정규화. IPv6 loopback 은 127.0.0.1 로 맞춘다.
      */
     public static String normalizeIpAddress(String ip) {
         if (ip == null || ip.isEmpty()) {
             return ip;
         }
-
-        // IPv6 loopback 주소를 IPv4 loopback 으로 정규화
         if (ip.equalsIgnoreCase("0:0:0:0:0:0:0:1") || ip.equalsIgnoreCase("::1")) {
             return "127.0.0.1";
         }
-
-        // IPv6 주소의 경우 축약형으로 변환 (간단한 처리)
         if (ip.contains(":")) {
-            // 연속된 0 그룹을 :: 으로 축약 (간단한 버전)
             return ip.replaceAll("(^|:) 0+(:|$)", "$1$2")
                     .replaceAll(":{2,}", "::")
                     .toLowerCase();
         }
-
         return ip;
-    }
-
-    /**
-     * 두 IP 주소가 동일한지 비교합니다 (정규화 후 비교).
-     * <p>
-     * 127.0.0.1 == 0:0:0:0:0:0:0:1 == ::1 (모두 loopback)
-     *
-     * @param ip1 첫 번째 IP 주소
-     * @param ip2 두 번째 IP 주소
-     * @return 동일한 IP 인 경우 true
-     */
-    public static boolean isSameIp(String ip1, String ip2) {
-        if (ip1 == null || ip2 == null) {
-            return false;
-        }
-
-        String normalizedIp1 = normalizeIpAddress(ip1);
-        String normalizedIp2 = normalizeIpAddress(ip2);
-
-        return normalizedIp1.equalsIgnoreCase(normalizedIp2);
     }
 }

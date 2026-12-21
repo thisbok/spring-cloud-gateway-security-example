@@ -79,6 +79,8 @@ spring:
 
   kafka:
     bootstrap-servers: ${KAFKA_SERVERS:localhost:9092}
+    # 브로커에 닿지 않을 때 send 가 스레드를 붙잡는 최대 시간
+    max-block-ms: ${KAFKA_MAX_BLOCK_MS:5000}
     producer:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
@@ -143,6 +145,14 @@ security:
         idempotency:
           enabled: ${IDEMPOTENCY_ENABLED:true}
           ttl-hours: ${IDEMPOTENCY_TTL_HOURS:24}
+        # 키 등급별 분당 요청 한도. 서명까지 통과한 요청만 센다. 등급이 없는 키는 BASIC.
+        rate-limit:
+          enabled: ${RATE_LIMIT_ENABLED:true}
+          limits:
+            BASIC: ${RATE_LIMIT_BASIC:60}
+            STANDARD: ${RATE_LIMIT_STANDARD:300}
+            PREMIUM: ${RATE_LIMIT_PREMIUM:1000}
+            ENTERPRISE: ${RATE_LIMIT_ENTERPRISE:5000}
         # 통합된 ApiKeyProperties 설정
         validation-strategy: ${API_KEY_VALIDATION_STRATEGY:CACHE_FIRST}
         cache:
@@ -154,6 +164,8 @@ security:
         security:
           require-secret: ${API_KEY_REQUIRE_SECRET:false}
           ip-whitelist-enabled: ${API_KEY_IP_WHITELIST_ENABLED:false}
+          # X-Forwarded-For / X-Real-IP 를 믿어도 되는 프록시(IP 또는 CIDR, 쉼표 구분). 비우면 소켓 주소만 쓴다
+          trusted-proxies: ${API_KEY_TRUSTED_PROXIES:}
           max-failed-attempts: ${API_KEY_MAX_FAILED_ATTEMPTS:10}
           block-duration-minutes: ${API_KEY_BLOCK_DURATION_MINUTES:30}
       # OAuth, MFA 기능은 향후 구현 예정

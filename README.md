@@ -17,6 +17,64 @@ exec 시스템의 백엔드 마이크로서비스 집합입니다.
 - [문제 해결](#-문제-해결)
 - [참고 문서](#-참고-문서)
 
+## 서명 요청 보내 보기
+
+```bash
+examples/signed-request.sh                                                # GET /api/v1/api-keys → 200
+examples/signed-request.sh POST /api/v1/api-keys '{"clientId":"demo"}'    # 바디가 있는 요청
+IDEMPOTENCY_KEY=same examples/signed-request.sh                           # 두 번 보내면 두 번째는 409
+SECRET=wrong examples/signed-request.sh                                   # 401 Invalid signature
+```
+
+`curl` 과 `openssl` 만 쓴다. 게이트웨이 주소는 `GATEWAY`(기본 `http://localhost:18080`), 키는 `ACCESS_KEY`·`SECRET`
+(기본은 샘플 키 `test-access-key-002`)로 바꾼다. 서명 규칙은 스크립트 머리말에 적혀 있다.
+
+## 세 구현 비교
+
+같은 명세를 Java, Kotlin, Rust 로 구현했고, 같은 케이스로 검증한다.
+
+| 구현 | 저장소 |
+| --- | --- |
+| Java, Spring Cloud Gateway (원본) | [spring-cloud-gateway-security-example](https://github.com/thisbok/spring-cloud-gateway-security-example) |
+| Kotlin 코루틴, Spring Cloud Gateway | [spring-cloud-gateway-coroutines-security-example](https://github.com/thisbok/spring-cloud-gateway-coroutines-security-example) |
+| Rust, axum + tokio | [axum-gateway-security-example](https://github.com/thisbok/axum-gateway-security-example) |
+
+검증과 측정은 [agent-integration-gate](https://github.com/thisbok/agent-integration-gate) 에서 한다. 세 게이트웨이를
+하나의 Redis·Kafka·MySQL·api-key-service 옆에 띄우고 같은 요청을 보내 응답, Redis 기록, Kafka 메시지를 비교한다
+(`make build up smoke api-test api-scenarios`).
+
+서명 요청 `GET /api/v1/api-keys` 로 잰 수치다. 게이트웨이마다 CPU 2개·메모리 1GB 로 제한했고, 뒤의 서비스는
+메모리에서 바로 답하는 대역이며 Redis 와 Kafka 는 실제 것이다. 2026-12-21, Apple Silicon 맥의 OrbStack 에서
+잰 값이고 부하 생성기(k6)도 같은 기기에서 돌았으므로, 절대값보다 구현 사이의 차이로 읽는다.
+
+| 구현 | 기동 (초) | 메모리, 대기 / 부하 뒤 (MiB) | 초당 1000 요청일 때 p50 / p99 (ms) | 최대 처리량 (요청/초, 연결 64개) | 최대 처리량에서 p99 (ms) | 이미지 (MB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Java | 4.0 | 252 / 454 | 0.60 / 2.83 | 5,907 | 105.5 | 585 |
+| Kotlin | 4.3 | 254 / 484 | 0.59 / 2.75 | 6,133 | 100.2 | 592 |
+| Rust | 0.9 | 3 / 14~51 | 0.39 / 1.35 | 17,708 | 6.9 | 173 |
+
+요청 한도 검사를 켠 상태다(한도는 닿지 않게 높였다). JVM 은 20초 예열한 뒤 쟀다. Rust 는 세 번 잰 중앙값이고,
+p99 는 1.15~7.37ms 로 측정마다 달랐다. p50 과 최대 처리량은 세 번 모두 비슷했다. Java 와 Kotlin 은 한 번 잰 값이다.
+다시 재려면 `agent-integration-gate` 에서 `make bench`.
+
+## 요청 한도
+
+서명까지 통과한 요청을 access key 별로 분 단위로 센다. 한도는 키의 등급(`rateLimitTier`)이 정한다.
+
+| 등급 | 분당 한도 (기본값) | 환경 변수 |
+| --- | ---: | --- |
+| BASIC | 60 | `RATE_LIMIT_BASIC` |
+| STANDARD | 300 | `RATE_LIMIT_STANDARD` |
+| PREMIUM | 1,000 | `RATE_LIMIT_PREMIUM` |
+| ENTERPRISE | 5,000 | `RATE_LIMIT_ENTERPRISE` |
+
+- 인증된 응답에는 `X-RateLimit-Limit`, `X-RateLimit-Remaining` 이 붙는다. 한도를 넘으면 429 `{"errorMessage":"Rate limit exceeded"}` 와
+  `Retry-After`(그 분이 끝날 때까지 남은 초)를 준다.
+- 카운터는 Redis 의 `ratelimit:{accessKey}:{epoch 분}` 이다. 같은 Redis 를 쓰는 게이트웨이들은 구현 언어와 상관없이 한 카운터를 함께 센다.
+- 고정 창 방식이라 분이 바뀌는 순간 앞뒤로 한도의 두 배까지 지나갈 수 있다.
+- 거절된 요청은 Idempotency Key 를 차지하지 않는다. 서명이 틀린 요청은 세지 않는다.
+- 등급이 없는 키는 BASIC 으로 본다. Redis 에 닿지 못하면 한도 없이 통과시킨다. `RATE_LIMIT_ENABLED=false` 로 끈다.
+
 ## ✨ 주요 기능
 
 - **🔐 HMAC 서명 인증**: API 요청의 무결성과 인증 보장 (HMAC-SHA256/384/512)

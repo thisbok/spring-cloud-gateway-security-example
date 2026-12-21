@@ -25,6 +25,9 @@ public class KafkaProducerConfig {
     @Value("${spring.kafka.bootstrap-servers}")
     private String bootstrapServers;
 
+    @Value("${spring.kafka.max-block-ms:5000}")
+    private Long maxBlockMs;
+
     @Value("${spring.kafka.producer.acks:all}")
     private String acks;
 
@@ -42,6 +45,9 @@ public class KafkaProducerConfig {
         configProps.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers);
         configProps.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class);
         configProps.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, JsonSerializer.class);
+
+        // 브로커에 닿지 않을 때 send 가 호출 스레드를 붙잡는 시간 (Kafka 기본값은 60 초)
+        configProps.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, maxBlockMs);
 
         // 신뢰성 설정
         configProps.put(ProducerConfig.ACKS_CONFIG, acks);

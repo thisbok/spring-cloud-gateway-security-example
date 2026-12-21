@@ -14,6 +14,8 @@ public final class ExchangeAttributes {
     public static final String API_KEY_ID = "API_KEY_ID";
     public static final String ACCESS_KEY = "ACCESS_KEY";
     public static final String IDEMPOTENCY_KEY = "IDEMPOTENCY_KEY";
+    // 이 요청이 Idempotency Key 를 선점했는지 (Boolean)
+    public static final String IDEMPOTENCY_ACQUIRED = "IDEMPOTENCY_ACQUIRED";
     public static final String AUTH_CREDENTIALS = "AUTH_CREDENTIALS";
     public static final String ALGORITHM = "ALGORITHM";
     public static final String SIGNATURE = "SIGNATURE";

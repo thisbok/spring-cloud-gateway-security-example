@@ -25,6 +25,13 @@ public class SecurityLayerConfig {
     private Authorization authorization = new Authorization();
     private Monitoring monitoring = new Monitoring();
 
+    /**
+     * 전달 헤더를 믿어도 되는 프록시 목록
+     */
+    public java.util.List<String> trustedProxies() {
+        return authentication.getApiKey().getSecurity().getTrustedProxies();
+    }
+
     @Getter
     @Setter
     public static class PreValidation {
@@ -61,6 +68,31 @@ public class SecurityLayerConfig {
             private ValidationStrategy validationStrategy = ValidationStrategy.CACHE_FIRST;
             private CacheConfig cache = new CacheConfig();
             private SecurityConfig security = new SecurityConfig();
+            private RateLimit rateLimit = new RateLimit();
+
+            /**
+             * 키 등급별 분당 요청 한도
+             */
+            @Getter
+            @Setter
+            public static class RateLimit {
+                public static final String DEFAULT_TIER = "BASIC";
+
+                private boolean enabled = true;
+                private java.util.Map<String, Integer> limits = new java.util.HashMap<>(java.util.Map.of(
+                        "BASIC", 60, "STANDARD", 300, "PREMIUM", 1000, "ENTERPRISE", 5000));
+
+                /**
+                 * 등급의 분당 한도. 등급이 없거나 설정에 없는 등급이면 BASIC 의 한도를 쓴다.
+                 */
+                public int limitFor(String tier) {
+                    Integer limit = tier == null ? null : limits.get(tier.toUpperCase());
+                    if (limit == null) {
+                        limit = limits.getOrDefault(DEFAULT_TIER, 60);
+                    }
+                    return limit;
+                }
+            }
 
             public enum ValidationStrategy {
                 CACHE_FIRST,     // 캐시 우선 검증
@@ -84,6 +116,8 @@ public class SecurityLayerConfig {
             public static class SecurityConfig {
                 private boolean requireSecret = false;  // Secret 필수 여부
                 private boolean ipWhitelistEnabled = false;  // IP 화이트리스트 활성화
+                // 전달 헤더(X-Forwarded-For, X-Real-IP)를 믿어도 되는 프록시의 IP 또는 CIDR. 비어 있으면 소켓 주소만 쓴다
+                private java.util.List<String> trustedProxies = new java.util.ArrayList<>();
                 private int maxFailedAttempts = 10;         // 최대 실패 시도 횟수
                 private long blockDurationMinutes = 30;     // 차단 지속 시간 (분)
                 private boolean bruteForceProtection = true; // 무차별 대입 공격 방어

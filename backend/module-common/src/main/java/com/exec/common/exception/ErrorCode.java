@@ -24,6 +24,9 @@ public enum ErrorCode {
     INVALID_TOKEN(2004, "Invalid token"),
     MISSING_AUTHENTICATION(2005, "Missing authentication information"),
     API_KEY_NOT_FOUND(2006, "API key not found"),
+    API_KEY_INACTIVE(2007, "API key is not active"),
+    API_KEY_EXPIRED(2008, "API key has expired"),
+    PAYLOAD_TOO_LARGE(1007, "Request body too large"),
 
     // Payment Errors (3000~3999)
     PAYMENT_NOT_FOUND(3000, "Payment not found"),
@@ -76,10 +79,12 @@ public enum ErrorCode {
     public int getHttpStatusCode() {
         return switch (code / 1000) {
             case 1 -> switch (code) {
+                case 1000 -> 500; // INTERNAL_SERVER_ERROR
                 case 1003 -> 404; // RESOURCE_NOT_FOUND
                 case 1004 -> 401; // UNAUTHORIZED_ACCESS
                 case 1005 -> 403; // FORBIDDEN_ACCESS
                 case 1006 -> 409; // DUPLICATE_RESOURCE
+                case 1007 -> 413; // PAYLOAD_TOO_LARGE
                 default -> 400;   // Bad Request
             };
             case 2 -> 401; // Authentication errors -> Unauthorized

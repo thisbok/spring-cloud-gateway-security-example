@@ -3,13 +3,14 @@ package com.exec.api.gateway.service;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.exec.common.dto.ApiGatewayRequestLogDto;
-import lombok.RequiredArgsConstructor;
+import com.exec.api.gateway.config.RequestResponseLoggingConfig;
+import org.springframework.beans.factory.annotation.Qualifier;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.kafka.core.KafkaTemplate;
-import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
  * 🚀 API 호출 로그 이벤트 발행 서비스
@@ -22,7 +23,6 @@ import java.util.concurrent.CompletableFuture;
  * 복잡한 분석 로직은 Analytics Service 로 분리
  */
 @Service
-@RequiredArgsConstructor
 @Slf4j
 public class ApiCallLogService {
 
@@ -31,30 +31,45 @@ public class ApiCallLogService {
 
     private final KafkaTemplate<String, Object> kafkaTemplate;
     private final ObjectMapper objectMapper;
+    private final RequestResponseLoggingConfig loggingConfig;
+    private final Executor apiLoggingExecutor;
+
+    public ApiCallLogService(KafkaTemplate<String, Object> kafkaTemplate,
+                             ObjectMapper objectMapper,
+                             RequestResponseLoggingConfig loggingConfig,
+                             @Qualifier("apiLoggingExecutor") Executor apiLoggingExecutor) {
+        this.kafkaTemplate = kafkaTemplate;
+        this.objectMapper = objectMapper;
+        this.loggingConfig = loggingConfig;
+        this.apiLoggingExecutor = apiLoggingExecutor;
+    }
 
     /**
-     * API 호출 로그를 Kafka 이벤트 스트림으로 발행
+     * API 호출 로그를 Kafka 이벤트 스트림으로 발행한다.
+     * <p>
+     * 전용 스레드 풀에서 보낸다. 브로커 장애로 풀과 대기열이 가득 차면 요청 스레드를 막지 않고
+     * 로컬 로그로 남긴다. channels.kafka 가 꺼져 있으면 보내지 않는다.
      *
      * @param logDto API 호출 로그 데이터
      */
-    @Async("apiLoggingExecutor")
-    public CompletableFuture<Void> saveApiCallLogAsync(ApiGatewayRequestLogDto logDto) {
-        return CompletableFuture.runAsync(() -> {
-            try {
-                // Kafka 이벤트 발행 (Event Sourcing 패턴)
-                // 파티션 키 생성 (클라이언트별 순서 보장)
-                String partitionKey = generatePartitionKey(logDto);
-
-                // 메인 로그 토픽에 전송 (에러/정상 모두 포함)
-                kafkaTemplate.send(API_CALL_LOGS_TOPIC, partitionKey, logDto);
-
-                log.debug("Kafka 전송 완료 for AccessKey: {}", logDto.getAccessKey());
-            } catch (Exception e) {
-                log.error("Failed to publish API call log event for AccessKey: {}", logDto.getAccessKey(), e);
-                // fallback: 로컬 파일 로그로 백업
-                fallbackToLocalLog(logDto, e);
-            }
-        });
+    public void saveApiCallLogAsync(ApiGatewayRequestLogDto logDto) {
+        if (!loggingConfig.getChannels().isKafka()) {
+            log.debug("Kafka channel is disabled, API call log not published: {}", logDto.getRequestId());
+            return;
+        }
+        try {
+            apiLoggingExecutor.execute(() -> {
+                try {
+                    // 파티션 키: 클라이언트별 순서 보장
+                    kafkaTemplate.send(API_CALL_LOGS_TOPIC, generatePartitionKey(logDto), logDto);
+                } catch (Exception e) {
+                    log.error("Failed to publish API call log event for AccessKey: {}", logDto.getAccessKey(), e);
+                    fallbackToLocalLog(logDto, e);
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            fallbackToLocalLog(logDto, e);
+        }
     }
 
     /**

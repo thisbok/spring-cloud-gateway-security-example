@@ -1,3 +1,6 @@
+-- 이 파일은 UTF-8 이다. 클라이언트 기본 문자셋이 latin1 이면 한글이 깨져 들어간다.
+SET NAMES utf8mb4;
+
 -- API Keys 테이블 생성
 -- Created: 2024-09-23
 -- Description: API Key 관리를 위한 테이블 생성 및 기본 인덱스 설정

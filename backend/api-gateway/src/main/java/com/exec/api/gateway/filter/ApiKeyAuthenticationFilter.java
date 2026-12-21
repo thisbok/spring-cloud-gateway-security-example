@@ -1,5 +1,7 @@
 package com.exec.api.gateway.filter;
 
+import com.exec.api.gateway.service.RateLimitService;
+import org.springframework.http.HttpHeaders;
 import com.exec.api.gateway.constants.ExchangeAttributes;
 import com.exec.api.gateway.dto.ApiKeyDto;
 import com.exec.api.gateway.exception.*;
@@ -45,6 +47,7 @@ public class ApiKeyAuthenticationFilter extends AbstractGatewayFilterFactory<Api
     private final SecurityAuditService securityAuditService;
     private final CryptoUtil cryptoUtil;
     private final IdempotencyService idempotencyService;
+    private final RateLimitService rateLimitService;
     private final AuthorizationHeaderParser authHeaderParser;
     private final TimestampValidator timestampValidator;
 
@@ -53,6 +56,7 @@ public class ApiKeyAuthenticationFilter extends AbstractGatewayFilterFactory<Api
                                       SecurityAuditService securityAuditService,
                                       CryptoUtil cryptoUtil,
                                       IdempotencyService idempotencyService,
+                                      RateLimitService rateLimitService,
                                       AuthorizationHeaderParser authHeaderParser,
                                       TimestampValidator timestampValidator) {
         super(Config.class);
@@ -61,6 +65,7 @@ public class ApiKeyAuthenticationFilter extends AbstractGatewayFilterFactory<Api
         this.securityAuditService = securityAuditService;
         this.cryptoUtil = cryptoUtil;
         this.idempotencyService = idempotencyService;
+        this.rateLimitService = rateLimitService;
         this.authHeaderParser = authHeaderParser;
         this.timestampValidator = timestampValidator;
     }
@@ -69,7 +74,7 @@ public class ApiKeyAuthenticationFilter extends AbstractGatewayFilterFactory<Api
     public GatewayFilter apply(Config config) {
         return (exchange, chain) -> {
             ServerHttpRequest request = exchange.getRequest();
-            String ipAddress = IpAddressUtil.getClientIpAddressNormalized(request);
+            String ipAddress = IpAddressUtil.getClientIpAddressNormalized(request, securityConfig.trustedProxies());
             // API Key 인증이 비활성화된 경우 통과
             if (!securityConfig.getAuthentication().getApiKey().isEnabled()) {
                 log.info("API Key authentication is disabled, allowing request to pass through");
@@ -163,20 +168,12 @@ public class ApiKeyAuthenticationFilter extends AbstractGatewayFilterFactory<Api
             return Mono.error(new InvalidApiKeyException("Idempotency key is required"));
         }
 
-        // Idempotency 중복 체크 (가장 먼저 실행 - API Key 검증과 독립적)
-        return idempotencyService.checkAndMarkProcessing(accessKey, idempotencyKey)
-                .flatMap(result -> {
-                    if (!result.isAllowed()) {
-                        // 중복 요청 - Idempotency Key 가 이미 사용됨
-                        log.info("Duplicate request detected for AccessKey: {} | IdempotencyKey: {}",
-                                accessKey, idempotencyKey);
-                        return Mono.error(new DuplicateRequestException(
-                                "Duplicate request with this idempotency key"));
-                    }
-
-                    // Idempotency 체크 통과 후 API Key 조회 및 검증
-                    return apiKeyCacheService.findByAccessKey(accessKey);
-                })
+        // API Key 조회 → IP 화이트리스트 → 서명 검증 → 요청 한도 → Idempotency 순서.
+        // 요청 한도는 서명까지 통과한 요청만 센다. 그 전에 세면 secret 을 모르는 쪽이 남의 한도를 소진시킬 수 있다.
+        // Idempotency Key 는 서명까지 통과한 요청만 선점한다. 인증 전에 선점하면 secret 을 모르는 쪽도
+        // 남의 access key 로 키를 소진시키고 Redis 를 채울 수 있다.
+        return apiKeyCacheService.findByAccessKey(accessKey)
+                .switchIfEmpty(Mono.error(new ApiKeyNotFoundException("API key not found")))
                 .flatMap(apiKeyDto -> {
                     // IP 화이트리스트 검증
                     if (!validateIpWhitelist(apiKeyDto, ipAddress)) {
@@ -188,7 +185,7 @@ public class ApiKeyAuthenticationFilter extends AbstractGatewayFilterFactory<Api
                         return validateSignatureAndBody(exchange, apiKeyDto, signature, idempotencyKey)
                                 .flatMap(isValid -> {
                                     if (!isValid) {
-                                        return Mono.error(new InvalidApiKeyException("Invalid signature"));
+                                        return Mono.<ApiKeyDto>error(new InvalidApiKeyException("Invalid signature"));
                                     }
                                     return Mono.just(apiKeyDto);
                                 });
@@ -196,7 +193,32 @@ public class ApiKeyAuthenticationFilter extends AbstractGatewayFilterFactory<Api
 
                     return Mono.just(apiKeyDto);
                 })
-                .switchIfEmpty(Mono.error(new ApiKeyNotFoundException("API key not found")));
+                .flatMap(apiKeyDto -> rateLimitService.check(accessKey, apiKeyDto.getRateLimitTier())
+                        .flatMap(decision -> {
+                            HttpHeaders headers = exchange.getResponse().getHeaders();
+                            headers.set("X-RateLimit-Limit", String.valueOf(decision.limit()));
+                            headers.set("X-RateLimit-Remaining", String.valueOf(decision.remaining()));
+                            if (!decision.allowed()) {
+                                headers.set(HttpHeaders.RETRY_AFTER, String.valueOf(decision.retryAfterSeconds()));
+                                log.info("Rate limit exceeded for AccessKey: {} | Limit: {}/min", accessKey, decision.limit());
+                                return Mono.<ApiKeyDto>error(new RateLimitExceededException("Rate limit exceeded"));
+                            }
+                            return Mono.just(apiKeyDto);
+                        })
+                        .defaultIfEmpty(apiKeyDto))
+                .flatMap(apiKeyDto -> idempotencyService.checkAndMarkProcessing(accessKey, idempotencyKey)
+                        .flatMap(result -> {
+                            if (!result.isAllowed()) {
+                                log.info("Duplicate request detected for AccessKey: {} | IdempotencyKey: {}",
+                                        accessKey, idempotencyKey);
+                                return Mono.<ApiKeyDto>error(new DuplicateRequestException(
+                                        "Duplicate request with this idempotency key"));
+                            }
+                            if (result.isAcquired()) {
+                                exchange.getAttributes().put(ExchangeAttributes.IDEMPOTENCY_ACQUIRED, Boolean.TRUE);
+                            }
+                            return Mono.just(apiKeyDto);
+                        }));
     }
 
     /**
@@ -220,16 +242,10 @@ public class ApiKeyAuthenticationFilter extends AbstractGatewayFilterFactory<Api
             return true; // 화이트리스트가 설정되지 않은 경우 통과
         }
 
-        // 와일드카드 체크
-        if (allowedIps.contains("*")) {
-            return true;
-        }
-
-        // 허용된 IP 목록과 비교 (정규화된 주소로 비교)
-        String[] allowedIpList = allowedIps.split(",");
-        for (String allowedIp : allowedIpList) {
-            String normalizedAllowedIp = IpAddressUtil.normalizeIpAddress(allowedIp.trim());
-            if (ipAddress.equalsIgnoreCase(normalizedAllowedIp)) {
+        // 항목은 "*"(전체 허용), IP 하나, 또는 CIDR(예: 192.168.1.0/24)
+        for (String allowedIp : allowedIps.split(",")) {
+            String rule = allowedIp.trim();
+            if (rule.equals("*") || IpAddressUtil.matches(ipAddress, rule)) {
                 return true;
             }
         }

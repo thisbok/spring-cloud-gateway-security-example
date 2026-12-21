@@ -67,6 +67,7 @@ public class IntegratedLoggingFilter implements GlobalFilter, Ordered {
     private final ApiCallLogService apiCallLogService;
     private final IdempotencyService idempotencyService;
     private final RequestResponseLoggingConfig loggingConfig;
+    private final com.exec.api.gateway.security.SecurityLayerConfig securityConfig;
 
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
@@ -267,7 +268,7 @@ public class IntegratedLoggingFilter implements GlobalFilter, Ordered {
                     .queryString(request.getURI().getQuery())
                     .requestHeaders(requestHeaders)
                     .requestBody(maskedRequestBody)
-                    .clientIp(IpAddressUtil.getClientIpAddressNormalized(request))
+                    .clientIp(IpAddressUtil.getClientIpAddressNormalized(request, securityConfig.trustedProxies()))
 
                     // 응답 정보
                     .statusCode(statusCode)
@@ -304,7 +305,10 @@ public class IntegratedLoggingFilter implements GlobalFilter, Ordered {
         String accessKey = exchange.getAttribute(ExchangeAttributes.ACCESS_KEY);
         String idempotencyKey = exchange.getAttribute(ExchangeAttributes.IDEMPOTENCY_KEY);
 
-        if (accessKey != null && idempotencyKey != null) {
+        // 이 요청이 키를 선점했을 때만 완료로 바꾼다. 409 로 거절된 재전송이 원래 요청의 결과를 덮어쓰면 안 된다.
+        boolean acquired = Boolean.TRUE.equals(exchange.getAttribute(ExchangeAttributes.IDEMPOTENCY_ACQUIRED));
+
+        if (acquired && accessKey != null && idempotencyKey != null) {
             Integer statusCode = exchange.getResponse().getStatusCode() != null
                     ? exchange.getResponse().getStatusCode().value()
                     : null;
