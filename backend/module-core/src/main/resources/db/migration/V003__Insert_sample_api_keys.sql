@@ -1,3 +1,6 @@
+-- 이 파일은 UTF-8 이다. 클라이언트 기본 문자셋이 latin1 이면 한글이 깨져 들어간다.
+SET NAMES utf8mb4;
+
 -- 테스트 및 개발용 샘플 API Key 데이터 삽입
 -- Created: 2024-09-23
 -- Description: 개발 및 테스트 환경에서 사용할 샘플 API Key 데이터 제공
