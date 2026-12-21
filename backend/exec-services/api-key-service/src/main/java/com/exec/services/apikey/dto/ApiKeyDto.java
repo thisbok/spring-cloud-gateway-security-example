@@ -1,5 +1,6 @@
 package com.exec.services.apikey.dto;
 
+import com.exec.core.enums.RateLimitTier;
 import com.exec.core.domain.ApiKey;
 import com.exec.core.enums.ApiKeyStatus;
 import com.fasterxml.jackson.annotation.JsonFormat;
@@ -22,6 +23,7 @@ public class ApiKeyDto {
     private String description;
     private ApiKeyStatus status;
     private String allowedIps;
+    private RateLimitTier rateLimitTier;
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
     private LocalDateTime createdAt;
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
@@ -36,6 +38,7 @@ public class ApiKeyDto {
                 .description(apiKey.getDescription())
                 .status(apiKey.getStatus())
                 .allowedIps(apiKey.getAllowedIps())
+                .rateLimitTier(apiKey.getRateLimitTier())
                 .createdAt(apiKey.getCreatedAt())
                 .updatedAt(apiKey.getUpdatedAt())
                 .build();
@@ -50,6 +53,7 @@ public class ApiKeyDto {
                 .description(apiKey.getDescription())
                 .status(apiKey.getStatus())
                 .allowedIps(apiKey.getAllowedIps())
+                .rateLimitTier(apiKey.getRateLimitTier())
                 .createdAt(apiKey.getCreatedAt())
                 .updatedAt(apiKey.getUpdatedAt())
                 .build();

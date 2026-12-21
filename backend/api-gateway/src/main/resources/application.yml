@@ -145,6 +145,14 @@ security:
         idempotency:
           enabled: ${IDEMPOTENCY_ENABLED:true}
           ttl-hours: ${IDEMPOTENCY_TTL_HOURS:24}
+        # 키 등급별 분당 요청 한도. 서명까지 통과한 요청만 센다. 등급이 없는 키는 BASIC.
+        rate-limit:
+          enabled: ${RATE_LIMIT_ENABLED:true}
+          limits:
+            BASIC: ${RATE_LIMIT_BASIC:60}
+            STANDARD: ${RATE_LIMIT_STANDARD:300}
+            PREMIUM: ${RATE_LIMIT_PREMIUM:1000}
+            ENTERPRISE: ${RATE_LIMIT_ENTERPRISE:5000}
         # 통합된 ApiKeyProperties 설정
         validation-strategy: ${API_KEY_VALIDATION_STRATEGY:CACHE_FIRST}
         cache:

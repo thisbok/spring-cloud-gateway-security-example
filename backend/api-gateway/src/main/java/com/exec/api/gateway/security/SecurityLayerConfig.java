@@ -68,6 +68,31 @@ public class SecurityLayerConfig {
             private ValidationStrategy validationStrategy = ValidationStrategy.CACHE_FIRST;
             private CacheConfig cache = new CacheConfig();
             private SecurityConfig security = new SecurityConfig();
+            private RateLimit rateLimit = new RateLimit();
+
+            /**
+             * 키 등급별 분당 요청 한도
+             */
+            @Getter
+            @Setter
+            public static class RateLimit {
+                public static final String DEFAULT_TIER = "BASIC";
+
+                private boolean enabled = true;
+                private java.util.Map<String, Integer> limits = new java.util.HashMap<>(java.util.Map.of(
+                        "BASIC", 60, "STANDARD", 300, "PREMIUM", 1000, "ENTERPRISE", 5000));
+
+                /**
+                 * 등급의 분당 한도. 등급이 없거나 설정에 없는 등급이면 BASIC 의 한도를 쓴다.
+                 */
+                public int limitFor(String tier) {
+                    Integer limit = tier == null ? null : limits.get(tier.toUpperCase());
+                    if (limit == null) {
+                        limit = limits.getOrDefault(DEFAULT_TIER, 60);
+                    }
+                    return limit;
+                }
+            }
 
             public enum ValidationStrategy {
                 CACHE_FIRST,     // 캐시 우선 검증

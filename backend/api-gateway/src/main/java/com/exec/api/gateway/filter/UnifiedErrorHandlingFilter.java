@@ -119,6 +119,11 @@ public class UnifiedErrorHandlingFilter implements GlobalFilter, Ordered {
                     throwable.getMessage());
         }
 
+        if (throwable instanceof RateLimitExceededException) {
+            return new ErrorResponse(ErrorCode.RATE_LIMIT_EXCEEDED.getHttpStatusCode(),
+                    ErrorCode.RATE_LIMIT_EXCEEDED.getMessage());
+        }
+
         // 중복 요청 예외 처리
         if (throwable instanceof DuplicateRequestException) {
             return new ErrorResponse(ErrorCode.DUPLICATE_RESOURCE.getHttpStatusCode(),  // HTTP Conflict
