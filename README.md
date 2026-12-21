@@ -55,6 +55,24 @@ SECRET=wrong examples/signed-request.sh                                   # 401 
 
 JVM 은 20초 예열한 뒤 쟀다. 다시 재려면 `agent-integration-gate` 에서 `make bench`.
 
+## 요청 한도
+
+서명까지 통과한 요청을 access key 별로 분 단위로 센다. 한도는 키의 등급(`rateLimitTier`)이 정한다.
+
+| 등급 | 분당 한도 (기본값) | 환경 변수 |
+| --- | ---: | --- |
+| BASIC | 60 | `RATE_LIMIT_BASIC` |
+| STANDARD | 300 | `RATE_LIMIT_STANDARD` |
+| PREMIUM | 1,000 | `RATE_LIMIT_PREMIUM` |
+| ENTERPRISE | 5,000 | `RATE_LIMIT_ENTERPRISE` |
+
+- 인증된 응답에는 `X-RateLimit-Limit`, `X-RateLimit-Remaining` 이 붙는다. 한도를 넘으면 429 `{"errorMessage":"Rate limit exceeded"}` 와
+  `Retry-After`(그 분이 끝날 때까지 남은 초)를 준다.
+- 카운터는 Redis 의 `ratelimit:{accessKey}:{epoch 분}` 이다. 같은 Redis 를 쓰는 게이트웨이들은 구현 언어와 상관없이 한 카운터를 함께 센다.
+- 고정 창 방식이라 분이 바뀌는 순간 앞뒤로 한도의 두 배까지 지나갈 수 있다.
+- 거절된 요청은 Idempotency Key 를 차지하지 않는다. 서명이 틀린 요청은 세지 않는다.
+- 등급이 없는 키는 BASIC 으로 본다. Redis 에 닿지 못하면 한도 없이 통과시킨다. `RATE_LIMIT_ENABLED=false` 로 끈다.
+
 ## ✨ 주요 기능
 
 - **🔐 HMAC 서명 인증**: API 요청의 무결성과 인증 보장 (HMAC-SHA256/384/512)

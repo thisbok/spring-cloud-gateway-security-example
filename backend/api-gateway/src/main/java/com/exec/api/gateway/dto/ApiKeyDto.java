@@ -24,6 +24,8 @@ public class ApiKeyDto {
 
     private String allowedIps; // IP 화이트리스트
 
+    private String rateLimitTier; // BASIC, STANDARD, PREMIUM, ENTERPRISE (없으면 BASIC 으로 본다)
+
     private String createdAt;
 
     private String updatedAt;
