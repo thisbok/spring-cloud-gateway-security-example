@@ -1,0 +1,7 @@
+# False positives of the pre-push secret check, reviewed by hand. Format: <path regex>:<text regex>
+# Identifiers and property names that contain "apiKey" or "secret"; none of them is a value.
+.*\.java:(apiKey|ApiKey|API_KEY|api_key:|api-key|requireSecret|secretKey . generateSecretKey|PASSWORD_PATTERN)
+.*Dockerfile:api-key-service
+\.github/workflows/ci\.yml:api-key-service
+# The sample key's secret. It is test data, already in V003__Insert_sample_api_keys.sql.
+examples/signed-request\.sh:AES_ENCRYPTED_SECRET_KEY_002
