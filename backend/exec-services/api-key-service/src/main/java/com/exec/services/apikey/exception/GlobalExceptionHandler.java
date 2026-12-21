@@ -1,5 +1,6 @@
 package com.exec.services.apikey.exception;
 
+import org.springframework.data.mapping.PropertyReferenceException;
 import com.exec.common.dto.ApiResponse;
 import com.exec.common.exception.BusinessException;
 import com.exec.common.exception.ErrorCode;
@@ -58,6 +59,16 @@ public class GlobalExceptionHandler {
         return ApiResponse.error(
                 ErrorCode.INVALID_REQUEST_PARAMETER.getMessage()
         );
+    }
+
+    /**
+     * 없는 필드로 정렬을 요청한 경우 (?sort=nope). 호출한 쪽의 잘못이므로 500 이 아니라 400 이다.
+     */
+    @ExceptionHandler(PropertyReferenceException.class)
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public ApiResponse<Void> handlePropertyReferenceException(PropertyReferenceException e) {
+        log.warn("Unknown sort property: {}", e.getMessage());
+        return ApiResponse.error(ErrorCode.INVALID_REQUEST_PARAMETER.getMessage());
     }
 
     @ExceptionHandler(Exception.class)
