@@ -73,7 +73,7 @@ public class SecurityAttackDetectionFilter extends AbstractGatewayFilterFactory<
         return (exchange, chain) -> {
             ServerHttpRequest request = exchange.getRequest();
             String requestId = exchange.getAttribute(ExchangeAttributes.REQUEST_ID);
-            String ipAddress = IpAddressUtil.getClientIpAddressNormalized(request);
+            String ipAddress = IpAddressUtil.getClientIpAddressNormalized(request, securityConfig.trustedProxies());
 
             // Input Validation 이 비활성화된 경우 통과
             if (!securityConfig.getPreValidation().getInputValidation().isSqlInjectionProtection() &&

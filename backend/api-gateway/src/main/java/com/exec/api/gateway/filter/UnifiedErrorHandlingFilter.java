@@ -92,10 +92,13 @@ public class UnifiedErrorHandlingFilter implements GlobalFilter, Ordered {
         }
 
         if (throwable instanceof ApiKeyExpiredException) {
-            return new ErrorResponse(ErrorCode.EXPIRED_TOKEN.getHttpStatusCode(),
-                    ErrorCode.EXPIRED_TOKEN.getMessage());
+            return new ErrorResponse(ErrorCode.API_KEY_EXPIRED.getHttpStatusCode(),
+                    ErrorCode.API_KEY_EXPIRED.getMessage());
         }
-
+        if (throwable instanceof ServiceUnavailableException) {
+            return new ErrorResponse(ErrorCode.EXTERNAL_SERVICE_UNAVAILABLE.getHttpStatusCode(),
+                    throwable.getMessage());
+        }
         if (throwable instanceof ApiKeyInactiveException) {
             return new ErrorResponse(ErrorCode.INVALID_API_KEY.getHttpStatusCode(),
                     "API key is not active");

@@ -44,7 +44,8 @@ public class ApiLoggingConfig {
         executor.setKeepAliveSeconds(60);
 
         // 백프레셔 정책: 큐가 가득 찬 경우 호출자 스레드에서 실행
-        executor.setRejectedExecutionHandler(new ThreadPoolExecutor.CallerRunsPolicy());
+        // 가득 차면 거절한다. 호출한 쪽(요청 스레드)에서 대신 실행하면 Kafka 장애가 요청 처리를 막는다.
+        executor.setRejectedExecutionHandler(new ThreadPoolExecutor.AbortPolicy());
 
         // 애플리케이션 종료 시 대기 설정
         executor.setWaitForTasksToCompleteOnShutdown(true);

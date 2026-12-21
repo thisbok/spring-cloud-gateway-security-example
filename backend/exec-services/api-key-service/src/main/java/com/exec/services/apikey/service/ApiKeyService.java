@@ -75,7 +75,11 @@ public class ApiKeyService {
     private void validateApiKey(ApiKey apiKey) {
         // 상태 체크
         if (!apiKey.isActive()) {
-            throw new BusinessException(ErrorCode.INVALID_API_KEY, "API key is not active");
+            throw new BusinessException(ErrorCode.API_KEY_INACTIVE);
+        }
+        // 만료 체크 (상태가 ACTIVE 여도 expired_at 이 지났으면 쓸 수 없다)
+        if (apiKey.isExpired()) {
+            throw new BusinessException(ErrorCode.API_KEY_EXPIRED);
         }
     }
 

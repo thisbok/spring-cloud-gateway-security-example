@@ -39,6 +39,10 @@ public class ApiKey extends SoftDeleteEntity {
     @Column(name = "status", nullable = false, length = 20)
     private ApiKeyStatus status;
 
+    // 만료 시각. null 이면 만료 없음
+    @Column(name = "expired_at")
+    private java.time.LocalDateTime expiredAt;
+
     public ApiKey(String accessKey, String secret, String clientId,
                   RateLimitTier rateLimitTier) {
         this.accessKey = accessKey;
@@ -56,6 +60,10 @@ public class ApiKey extends SoftDeleteEntity {
 
     public boolean isActive() {
         return status == ApiKeyStatus.ACTIVE;
+    }
+
+    public boolean isExpired() {
+        return expiredAt != null && !expiredAt.isAfter(java.time.LocalDateTime.now());
     }
 
     public void activate() {

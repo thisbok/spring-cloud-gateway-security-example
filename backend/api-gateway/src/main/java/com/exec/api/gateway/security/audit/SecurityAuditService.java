@@ -31,6 +31,11 @@ public class SecurityAuditService {
         if (!securityConfig.getMonitoring().getAuditLogging().isEnabled()) {
             return Mono.empty();
         }
+        if (!securityConfig.getMonitoring().getAuditLogging().isUseKafka()) {
+            // Kafka 를 쓰지 않는 설정: 로컬 로그로만 남긴다
+            logSecurityEventLocally(event, null);
+            return Mono.empty();
+        }
 
         return Mono.fromRunnable(() -> sendToKafka(event))
                 .subscribeOn(Schedulers.boundedElastic())

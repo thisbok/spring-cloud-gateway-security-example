@@ -1,7 +1,10 @@
 package com.exec.api.gateway.service;
 
 import com.exec.api.gateway.dto.ApiKeyDto;
+import com.exec.api.gateway.exception.ApiKeyExpiredException;
+import com.exec.api.gateway.exception.ApiKeyInactiveException;
 import com.exec.api.gateway.exception.ApiKeyNotFoundException;
+import com.exec.api.gateway.exception.ServiceUnavailableException;
 import com.exec.api.gateway.security.SecurityLayerConfig;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.exec.common.dto.ApiResponse;
@@ -13,6 +16,7 @@ import org.springframework.data.redis.core.ReactiveRedisTemplate;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClient;
+import org.springframework.web.reactive.function.client.WebClientRequestException;
 import reactor.core.publisher.Mono;
 
 import java.time.Duration;
@@ -23,6 +27,7 @@ import java.util.Map;
 public class ApiKeyCacheService {
 
     private static final String API_KEY_CACHE_PREFIX = "api_key:";
+    private static final String SERVICE_UNAVAILABLE_MESSAGE = "API Key Service is temporarily unavailable. Please try again later.";
 
     private final ReactiveRedisTemplate<String, Object> reactiveRedisTemplate;
     private final ObjectMapper objectMapper;
@@ -78,34 +83,55 @@ public class ApiKeyCacheService {
         return webClient.get()
                 .uri("/api/v1/api-keys/access/{accessKey}", accessKey)
                 .retrieve()
-                .onStatus(HttpStatusCode::isError, response -> {
-                    log.error("API Key Service returned error status: {} for access key: {}", response.statusCode(), accessKey);
-                    return response.bodyToMono(String.class)
-                            .doOnNext(errorBody -> log.error("Error response body: {}", errorBody))
-                            .then(Mono.error(new ApiKeyNotFoundException("API Key Service error: " + response.statusCode())));
-                })
+                .onStatus(HttpStatusCode::isError, response -> response.bodyToMono(String.class)
+                        .defaultIfEmpty("")
+                        .flatMap(errorBody -> {
+                            log.warn("API Key Service returned {} for access key {}: {}", response.statusCode(), accessKey, errorBody);
+                            return Mono.error(toLookupFailure(response.statusCode(), errorMessageOf(errorBody)));
+                        }))
                 .bodyToMono(new ParameterizedTypeReference<ApiResponse<ApiKeyDto>>() {
                 })
-                .doOnNext(response -> log.info("Successfully received response from API Key Service for access key: {}", accessKey))
                 .flatMap(response -> {
                     ApiKeyDto data = response.getData();
                     if (data != null) {
-                        log.info("API Key Service returned data for access key: {}", accessKey);
                         return Mono.just(data);
                     }
-
-                    String errorMessage = response.getErrorMessage();
-                    if (errorMessage != null) {
-                        log.warn("API Key Service returned error for access key {}: {}", accessKey, errorMessage);
-                        return Mono.error(new ApiKeyNotFoundException(errorMessage));
+                    if (response.getErrorMessage() != null) {
+                        log.warn("API Key Service returned error for access key {}: {}", accessKey, response.getErrorMessage());
+                        return Mono.<ApiKeyDto>error(toLookupFailure(HttpStatusCode.valueOf(400), response.getErrorMessage()));
                     }
-
                     log.warn("API Key Service returned null data for access key: {}", accessKey);
-                    return Mono.empty();
+                    return Mono.<ApiKeyDto>empty();
                 })
-                .doOnError(error -> {
-                    log.warn("Failed to load API key from service: {}", accessKey, error);
-                });
+                // 연결 실패·타임아웃: 키가 없는 것이 아니라 확인할 수 없는 것이다
+                .onErrorMap(WebClientRequestException.class,
+                        e -> new ServiceUnavailableException(SERVICE_UNAVAILABLE_MESSAGE, e));
+    }
+
+    /**
+     * 조회 실패를 원인별 예외로 바꾼다.
+     * 5xx 는 서비스 장애(503), 그 밖에는 api-key-service 가 알려 준 사유(비활성, 만료, 없음)를 따른다.
+     */
+    private RuntimeException toLookupFailure(HttpStatusCode status, String errorMessage) {
+        if (status.is5xxServerError()) {
+            return new ServiceUnavailableException(SERVICE_UNAVAILABLE_MESSAGE);
+        }
+        String lower = errorMessage == null ? "" : errorMessage.toLowerCase();
+        if (lower.contains("not active")) {
+            return new ApiKeyInactiveException("API key is not active");
+        }
+        if (lower.contains("expired")) {
+            return new ApiKeyExpiredException("API key has expired");
+        }
+        return new ApiKeyNotFoundException("API key not found");
+    }
+
+    private String errorMessageOf(String body) {
+        try {
+            return objectMapper.readTree(body).path("errorMessage").asText("");
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     private ApiKeyDto convertToApiKeyDto(Object data) {
