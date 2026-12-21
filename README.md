@@ -17,6 +17,44 @@ exec 시스템의 백엔드 마이크로서비스 집합입니다.
 - [문제 해결](#-문제-해결)
 - [참고 문서](#-참고-문서)
 
+## 서명 요청 보내 보기
+
+```bash
+examples/signed-request.sh                                                # GET /api/v1/api-keys → 200
+examples/signed-request.sh POST /api/v1/api-keys '{"clientId":"demo"}'    # 바디가 있는 요청
+IDEMPOTENCY_KEY=same examples/signed-request.sh                           # 두 번 보내면 두 번째는 409
+SECRET=wrong examples/signed-request.sh                                   # 401 Invalid signature
+```
+
+`curl` 과 `openssl` 만 쓴다. 게이트웨이 주소는 `GATEWAY`(기본 `http://localhost:18080`), 키는 `ACCESS_KEY`·`SECRET`
+(기본은 샘플 키 `test-access-key-002`)로 바꾼다. 서명 규칙은 스크립트 머리말에 적혀 있다.
+
+## 세 구현 비교
+
+같은 명세를 Java, Kotlin, Rust 로 구현했고, 같은 케이스로 검증한다.
+
+| 구현 | 저장소 |
+| --- | --- |
+| Java, Spring Cloud Gateway (원본) | [spring-cloud-gateway-security-example](https://github.com/thisbok/spring-cloud-gateway-security-example) |
+| Kotlin 코루틴, Spring Cloud Gateway | [spring-cloud-gateway-coroutines-security-example](https://github.com/thisbok/spring-cloud-gateway-coroutines-security-example) |
+| Rust, axum + tokio | [axum-gateway-security-example](https://github.com/thisbok/axum-gateway-security-example) |
+
+검증과 측정은 [agent-integration-gate](https://github.com/thisbok/agent-integration-gate) 에서 한다. 세 게이트웨이를
+하나의 Redis·Kafka·MySQL·api-key-service 옆에 띄우고 같은 요청을 보내 응답, Redis 기록, Kafka 메시지를 비교한다
+(`make build up smoke api-test api-scenarios`).
+
+서명 요청 `GET /api/v1/api-keys` 로 잰 수치다. 게이트웨이마다 CPU 2개·메모리 1GB 로 제한했고, 뒤의 서비스는
+메모리에서 바로 답하는 대역이며 Redis 와 Kafka 는 실제 것이다. 2026-12-21, Apple Silicon 맥의 OrbStack 에서
+한 번 잰 값이고 부하 생성기(k6)도 같은 기기에서 돌았으므로, 절대값보다 구현 사이의 차이로 읽는다.
+
+| 구현 | 기동 (초) | 메모리, 대기 / 부하 뒤 (MiB) | 초당 1000 요청일 때 p50 / p99 (ms) | 최대 처리량 (요청/초, 연결 64개) | 최대 처리량에서 p99 (ms) | 이미지 (MB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Java | 4.2 | 259 / 459 | 0.53 / 2.26 | 5,766 | 106.7 | 585 |
+| Kotlin | 4.8 | 264 / 470 | 0.52 / 2.86 | 6,284 | 101.9 | 592 |
+| Rust | 0.9 | 3 / 15 | 0.37 / 0.92 | 17,421 | 7.8 | 173 |
+
+JVM 은 20초 예열한 뒤 쟀다. 다시 재려면 `agent-integration-gate` 에서 `make bench`.
+
 ## ✨ 주요 기능
 
 - **🔐 HMAC 서명 인증**: API 요청의 무결성과 인증 보장 (HMAC-SHA256/384/512)
