@@ -60,9 +60,10 @@ CREATE INDEX idx_api_keys_client_covering
 ON api_keys (client_id, is_deleted, status, rate_limit_tier, created_at, expired_at);
 
 -- Access Key 검증용 커버링 인덱스
--- API Gateway 에서 인증 시 필요한 모든 정보 포함
+-- API Gateway 에서 인증 시 필요한 정보 포함
+-- allowed_ips 는 TEXT 라서 인덱스에 넣을 수 없다 (MySQL ERROR 1170). 행에서 읽는다.
 CREATE INDEX idx_api_keys_access_covering
-ON api_keys (access_key, is_deleted, status, expired_at, allowed_ips, rate_limit_tier);
+ON api_keys (access_key, is_deleted, status, expired_at, rate_limit_tier);
 
 -- =============================================================================
 -- 4. 파티셔닝 준비 (대용량 데이터 대비)
