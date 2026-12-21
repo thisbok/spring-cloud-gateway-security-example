@@ -1,102 +1,105 @@
 package com.exec.api.gateway.filter;
 
 import com.exec.api.gateway.constants.ExchangeAttributes;
+import com.exec.api.gateway.security.SecurityLayerConfig;
+import com.exec.common.exception.ErrorCode;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.cloud.gateway.filter.GlobalFilter;
 import org.springframework.core.Ordered;
 import org.springframework.core.io.buffer.DataBuffer;
+import org.springframework.core.io.buffer.DataBufferLimitException;
 import org.springframework.core.io.buffer.DataBufferUtils;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.http.server.reactive.ServerHttpRequestDecorator;
+import org.springframework.http.server.reactive.ServerHttpResponse;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Optional;
 
 /**
- * Request Body 캐싱 전용 필터
+ * Request Body 캐싱 필터
  * <p>
- * 모든 필터 중 가장 먼저 실행되어 Request Body 를 캐싱하고,
- * 다른 필터들이 ExchangeAttributes.REQUEST_BODY 를 통해 사용할 수 있도록 함
+ * Body 는 한 번만 읽을 수 있으므로 가장 먼저 읽어 ExchangeAttributes.REQUEST_BODY 에 넣어 두고,
+ * 서명 검증과 로깅, 라우팅이 같은 내용을 쓰게 한다.
  * <p>
- * 주요 기능:
- * - Request Body 를 한 번만 읽어서 메모리에 캐싱
- * - ExchangeAttributes.REQUEST_BODY 에 저장
- * - Request 를 재구성하여 다음 필터들이 body 를 읽을 수 있도록 함
- * <p>
- * 장점:
- * - 단일 책임: Body 캐싱은 이 필터만 담당
- * - 성능: Body 를 한 번만 읽음
- * - 단순성: 다른 필터들은 attribute 에서 읽기만 하면 됨
+ * Content-Length 가 없는 chunked 요청도 읽는다. 읽지 않으면 서명이 빈 Body 로 검증되어,
+ * 서명과 무관한 Body 가 downstream 으로 넘어간다.
+ * 메모리에 올리는 크기는 max-request-size 로 제한하고, 넘으면 413 으로 거절한다.
  */
 @Component
+@RequiredArgsConstructor
 @Slf4j
 public class RequestBodyCacheFilter implements GlobalFilter, Ordered {
 
-    public RequestBodyCacheFilter() {
-        log.info("=== RequestBodyCacheFilter Bean created and registered ===");
-    }
+    private final SecurityLayerConfig securityConfig;
 
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
         ServerHttpRequest request = exchange.getRequest();
+        HttpHeaders headers = request.getHeaders();
+        long contentLength = headers.getContentLength();
+        int maxSize = securityConfig.getPreValidation().getInputValidation().getMaxRequestSize();
 
-        log.info("RequestBodyCacheFilter executed for {} {}", request.getMethod(), request.getURI());
-
-        // GET 요청이나 바디가 없는 경우 캐싱 스킵
-        if (request.getHeaders().getContentLength() <= 0) {
-            log.info("Skipping body cache - no content (Content-Length: {})", request.getHeaders().getContentLength());
+        boolean hasBody = contentLength > 0
+                || (contentLength < 0 && headers.containsKey(HttpHeaders.TRANSFER_ENCODING));
+        if (!hasBody) {
             exchange.getAttributes().put(ExchangeAttributes.REQUEST_BODY, "");
             return chain.filter(exchange);
         }
+        // Content-Length 가 한도를 넘어도 여기서 바로 끊지 않는다. Body 를 보내는 도중에 연결이 끊기면
+        // 클라이언트는 413 응답을 읽지 못한다. 한도까지만 읽고 거절한다.
+        return DataBufferUtils.join(request.getBody(), maxSize)
+                .map(RequestBodyCacheFilter::toBytes)
+                .defaultIfEmpty(new byte[0])
+                .map(Optional::of)
+                .onErrorResume(DataBufferLimitException.class, e -> Mono.just(Optional.empty()))
+                .flatMap(body -> body.isEmpty()
+                        ? rejectTooLarge(exchange)
+                        : continueWithCachedBody(exchange, chain, body.get()));
+    }
 
-        // Body 캡처 및 캐싱
-        return DataBufferUtils.join(request.getBody())
-                .defaultIfEmpty(exchange.getResponse().bufferFactory().wrap(new byte[0]))
-                .flatMap(dataBuffer -> {
-                    try {
-                        // DataBuffer 에서 byte array 로 복사
-                        int bodySize = dataBuffer.readableByteCount();
-                        byte[] bytes = new byte[bodySize];
-                        dataBuffer.read(bytes);
+    private static byte[] toBytes(DataBuffer dataBuffer) {
+        try {
+            byte[] bytes = new byte[dataBuffer.readableByteCount()];
+            dataBuffer.read(bytes);
+            return bytes;
+        } finally {
+            DataBufferUtils.release(dataBuffer);
+        }
+    }
 
-                        // Body 문자열 변환
-                        String bodyContent = new String(bytes, StandardCharsets.UTF_8);
+    private Mono<Void> continueWithCachedBody(ServerWebExchange exchange, GatewayFilterChain chain, byte[] bytes) {
+        exchange.getAttributes().put(ExchangeAttributes.REQUEST_BODY, new String(bytes, StandardCharsets.UTF_8));
+        log.debug("Request body cached: {} bytes", bytes.length);
 
-                        // ExchangeAttributes 에 캐싱 (모든 필터가 공유)
-                        exchange.getAttributes().put(ExchangeAttributes.REQUEST_BODY, bodyContent);
+        // Body 를 다시 읽을 수 있도록 Request 재구성
+        ServerHttpRequest mutatedRequest = new ServerHttpRequestDecorator(exchange.getRequest()) {
+            @Override
+            public Flux<DataBuffer> getBody() {
+                return Flux.defer(() -> Flux.just(exchange.getResponse().bufferFactory().wrap(bytes)));
+            }
+        };
+        return chain.filter(exchange.mutate().request(mutatedRequest).build());
+    }
 
-                        log.info("Request body cached: {} bytes", bytes.length);
-
-                        // Body 를 다시 읽을 수 있도록 Request 재구성
-                        ServerHttpRequest mutatedRequest = new ServerHttpRequestDecorator(request) {
-                            @Override
-                            public Flux<DataBuffer> getBody() {
-                                return Flux.just(exchange.getResponse().bufferFactory().wrap(bytes));
-                            }
-                        };
-
-                        // 재구성된 Request 로 Exchange 생성
-                        ServerWebExchange mutatedExchange = exchange.mutate()
-                                .request(mutatedRequest)
-                                .build();
-
-                        // 다음 필터로 전달
-                        return chain.filter(mutatedExchange);
-
-                    } catch (Exception e) {
-                        log.error("Failed to cache request body", e);
-                        // 에러 발생 시에도 빈 문자열로 캐싱
-                        exchange.getAttributes().put(ExchangeAttributes.REQUEST_BODY, "");
-                        return chain.filter(exchange);
-
-                    } finally {
-                        DataBufferUtils.release(dataBuffer);
-                    }
-                });
+    private Mono<Void> rejectTooLarge(ServerWebExchange exchange) {
+        log.warn("Request body exceeds max-request-size: {} {}", exchange.getRequest().getMethod(), exchange.getRequest().getPath());
+        ServerHttpResponse response = exchange.getResponse();
+        response.setStatusCode(HttpStatus.PAYLOAD_TOO_LARGE);
+        response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
+        // 읽지 않은 Body 가 남은 연결은 재사용할 수 없다
+        response.getHeaders().set(HttpHeaders.CONNECTION, "close");
+        byte[] body = ("{\"errorMessage\":\"" + ErrorCode.PAYLOAD_TOO_LARGE.getMessage() + "\"}").getBytes(StandardCharsets.UTF_8);
+        return response.writeWith(Mono.just(response.bufferFactory().wrap(body)));
     }
 
     @Override

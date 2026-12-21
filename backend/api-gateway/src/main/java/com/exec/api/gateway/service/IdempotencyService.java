@@ -54,7 +54,7 @@ public class IdempotencyService {
                     if (Boolean.TRUE.equals(success)) {
                         // 신규 요청 - 키가 성공적으로 설정됨
                         log.debug("New idempotency key registered: accessKey={}, key={}", accessKey, idempotencyKey);
-                        return IdempotencyResult.allowed();
+                        return IdempotencyResult.acquired();
                     } else {
                         // 중복 요청 - 키가 이미 존재함
                         log.info("Duplicate request detected: accessKey={}, key={}", accessKey, idempotencyKey);
@@ -154,27 +154,36 @@ public class IdempotencyService {
      */
     public static class IdempotencyResult {
         private final boolean allowed;
+        private final boolean acquired;
 
-        private IdempotencyResult(boolean allowed) {
+        private IdempotencyResult(boolean allowed, boolean acquired) {
             this.allowed = allowed;
+            this.acquired = acquired;
         }
 
+        /** 검사를 하지 않고 통과 (Idempotency 비활성화). Redis 에 남긴 것이 없다. */
         public static IdempotencyResult allowed() {
-            return new IdempotencyResult(true);
+            return new IdempotencyResult(true, false);
+        }
+
+        /** 키를 선점함. 응답 후 완료로 표시해야 한다. */
+        public static IdempotencyResult acquired() {
+            return new IdempotencyResult(true, true);
         }
 
         public static IdempotencyResult duplicate() {
-            return new IdempotencyResult(false);
+            return new IdempotencyResult(false, false);
         }
 
         public boolean isAllowed() {
             return allowed;
         }
+
+        public boolean isAcquired() {
+            return acquired;
+        }
     }
 
-    /**
-     * Redis 에 저장할 Idempotency 레코드
-     */
     @Builder
     @Getter
     @Setter

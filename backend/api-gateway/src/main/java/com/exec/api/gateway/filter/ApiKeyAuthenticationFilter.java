@@ -69,7 +69,7 @@ public class ApiKeyAuthenticationFilter extends AbstractGatewayFilterFactory<Api
     public GatewayFilter apply(Config config) {
         return (exchange, chain) -> {
             ServerHttpRequest request = exchange.getRequest();
-            String ipAddress = IpAddressUtil.getClientIpAddressNormalized(request);
+            String ipAddress = IpAddressUtil.getClientIpAddressNormalized(request, securityConfig.trustedProxies());
             // API Key 인증이 비활성화된 경우 통과
             if (!securityConfig.getAuthentication().getApiKey().isEnabled()) {
                 log.info("API Key authentication is disabled, allowing request to pass through");
@@ -163,20 +163,11 @@ public class ApiKeyAuthenticationFilter extends AbstractGatewayFilterFactory<Api
             return Mono.error(new InvalidApiKeyException("Idempotency key is required"));
         }
 
-        // Idempotency 중복 체크 (가장 먼저 실행 - API Key 검증과 독립적)
-        return idempotencyService.checkAndMarkProcessing(accessKey, idempotencyKey)
-                .flatMap(result -> {
-                    if (!result.isAllowed()) {
-                        // 중복 요청 - Idempotency Key 가 이미 사용됨
-                        log.info("Duplicate request detected for AccessKey: {} | IdempotencyKey: {}",
-                                accessKey, idempotencyKey);
-                        return Mono.error(new DuplicateRequestException(
-                                "Duplicate request with this idempotency key"));
-                    }
-
-                    // Idempotency 체크 통과 후 API Key 조회 및 검증
-                    return apiKeyCacheService.findByAccessKey(accessKey);
-                })
+        // API Key 조회 → IP 화이트리스트 → 서명 검증 → Idempotency 순서.
+        // Idempotency Key 는 서명까지 통과한 요청만 선점한다. 인증 전에 선점하면 secret 을 모르는 쪽도
+        // 남의 access key 로 키를 소진시키고 Redis 를 채울 수 있다.
+        return apiKeyCacheService.findByAccessKey(accessKey)
+                .switchIfEmpty(Mono.error(new ApiKeyNotFoundException("API key not found")))
                 .flatMap(apiKeyDto -> {
                     // IP 화이트리스트 검증
                     if (!validateIpWhitelist(apiKeyDto, ipAddress)) {
@@ -188,7 +179,7 @@ public class ApiKeyAuthenticationFilter extends AbstractGatewayFilterFactory<Api
                         return validateSignatureAndBody(exchange, apiKeyDto, signature, idempotencyKey)
                                 .flatMap(isValid -> {
                                     if (!isValid) {
-                                        return Mono.error(new InvalidApiKeyException("Invalid signature"));
+                                        return Mono.<ApiKeyDto>error(new InvalidApiKeyException("Invalid signature"));
                                     }
                                     return Mono.just(apiKeyDto);
                                 });
@@ -196,7 +187,19 @@ public class ApiKeyAuthenticationFilter extends AbstractGatewayFilterFactory<Api
 
                     return Mono.just(apiKeyDto);
                 })
-                .switchIfEmpty(Mono.error(new ApiKeyNotFoundException("API key not found")));
+                .flatMap(apiKeyDto -> idempotencyService.checkAndMarkProcessing(accessKey, idempotencyKey)
+                        .flatMap(result -> {
+                            if (!result.isAllowed()) {
+                                log.info("Duplicate request detected for AccessKey: {} | IdempotencyKey: {}",
+                                        accessKey, idempotencyKey);
+                                return Mono.<ApiKeyDto>error(new DuplicateRequestException(
+                                        "Duplicate request with this idempotency key"));
+                            }
+                            if (result.isAcquired()) {
+                                exchange.getAttributes().put(ExchangeAttributes.IDEMPOTENCY_ACQUIRED, Boolean.TRUE);
+                            }
+                            return Mono.just(apiKeyDto);
+                        }));
     }
 
     /**
@@ -220,16 +223,10 @@ public class ApiKeyAuthenticationFilter extends AbstractGatewayFilterFactory<Api
             return true; // 화이트리스트가 설정되지 않은 경우 통과
         }
 
-        // 와일드카드 체크
-        if (allowedIps.contains("*")) {
-            return true;
-        }
-
-        // 허용된 IP 목록과 비교 (정규화된 주소로 비교)
-        String[] allowedIpList = allowedIps.split(",");
-        for (String allowedIp : allowedIpList) {
-            String normalizedAllowedIp = IpAddressUtil.normalizeIpAddress(allowedIp.trim());
-            if (ipAddress.equalsIgnoreCase(normalizedAllowedIp)) {
+        // 항목은 "*"(전체 허용), IP 하나, 또는 CIDR(예: 192.168.1.0/24)
+        for (String allowedIp : allowedIps.split(",")) {
+            String rule = allowedIp.trim();
+            if (rule.equals("*") || IpAddressUtil.matches(ipAddress, rule)) {
                 return true;
             }
         }

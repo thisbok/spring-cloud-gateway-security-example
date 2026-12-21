@@ -25,6 +25,13 @@ public class SecurityLayerConfig {
     private Authorization authorization = new Authorization();
     private Monitoring monitoring = new Monitoring();
 
+    /**
+     * 전달 헤더를 믿어도 되는 프록시 목록
+     */
+    public java.util.List<String> trustedProxies() {
+        return authentication.getApiKey().getSecurity().getTrustedProxies();
+    }
+
     @Getter
     @Setter
     public static class PreValidation {
@@ -84,6 +91,8 @@ public class SecurityLayerConfig {
             public static class SecurityConfig {
                 private boolean requireSecret = false;  // Secret 필수 여부
                 private boolean ipWhitelistEnabled = false;  // IP 화이트리스트 활성화
+                // 전달 헤더(X-Forwarded-For, X-Real-IP)를 믿어도 되는 프록시의 IP 또는 CIDR. 비어 있으면 소켓 주소만 쓴다
+                private java.util.List<String> trustedProxies = new java.util.ArrayList<>();
                 private int maxFailedAttempts = 10;         // 최대 실패 시도 횟수
                 private long blockDurationMinutes = 30;     // 차단 지속 시간 (분)
                 private boolean bruteForceProtection = true; // 무차별 대입 공격 방어
